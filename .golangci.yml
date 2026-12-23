@@ -47,10 +47,12 @@ linters:
     - nakedret
     - predeclared
     - revive
+    - tagliatelle
     - testifylint
     - unconvert
     - unparam
     - usestdlibvars
+    - varnamelen
     - wastedassign
     - whitespace
 
@@ -58,8 +60,9 @@ linters:
     - gocognit
     - nestif
 
-    # Note: copyloopvar, intrange, modernize, perfsprint require Go 1.22+
+    # Note: copyloopvar, intrange, modernize require Go 1.22+
     # They will be enabled when Go version constraint is lifted.
+    # perfsprint has no Go version floor; it stays off for now, as its findings are mechanical errors.New swaps.
 
   settings:
     depguard:
@@ -151,6 +154,21 @@ linters:
         - name: unexported-return
         - name: unused-parameter
           disabled: true
+    tagliatelle:
+      case:
+        use-field-name: true
+        rules:
+          json: snake
+          csv: snake
+    varnamelen:
+      # 1 is the strictest the linter allows: it only spares a name used on the line after its declaration.
+      max-distance: 1
+      ignore-names: [i, j, ok, id, iv, db, fd, n]
+      ignore-decls:
+        - t *testing.T
+        - b *testing.B
+        - t testing.TB
+        - tb testing.TB
     staticcheck:
       checks:
         - "all"
@@ -159,12 +177,24 @@ linters:
 
   exclusions:
     presets:
-      - comments
       - std-error-handling
       - common-false-positives
       - legacy
     rules:
+      # The Windows API and ABE packages keep their short names until they get their own pass.
+      - path: internal/(winapi|abe)/|internal/masterkey/(abe_windows|gcoredump_darwin)\.go
+        linters:
+          - varnamelen
       - path: _test\.go
+        linters:
+          - dupl
+          - funlen
+          - gosec
+          - errcheck
+          - lll
+          - goconst
+      # Test-support packages used only by _test.go; same leniency as the tests they serve.
+      - path: internal/(golden|browser/browsertest)/
         linters:
           - dupl
           - funlen
@@ -178,12 +208,12 @@ linters:
       - text: "SELECT"
         linters:
           - gosec
-      - path: "cmd/hack-browser-data/main.go"
-        linters:
-          - lll
       - path: "masterkey/gcoredump_darwin.go"
         linters:
           - gocognit
+      - path-except: "^internal/(record|masterkey)/"
+        linters:
+          - tagliatelle
 
 formatters:
   enable:
@@ -191,7 +221,8 @@ formatters:
     - goimports
   settings:
     gofumpt:
-      extra-rules: true
+      extra:
+        group-params: true
     goimports:
       local-prefixes:
         - github.com/moond4rk/hackbrowserdata

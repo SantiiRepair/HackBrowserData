@@ -1,0 +1,100 @@
+package firefox
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"github.com/moond4rk/hackbrowserdata/internal/browser/browsertest"
+	"github.com/moond4rk/hackbrowserdata/internal/record"
+)
+
+// loginPBEHex is from crypto's credentialPBETestCases: it decrypts to "Hello, World!" with globalSalt = "moond4rk" * 3.
+const loginPBEHex = "303b0410f8000000000000000000000000000001301506092a864886f70d010503040830313233343536370410fe968b6565149114ea688defd6683e45"
+
+var testGlobalSalt = bytes.Repeat([]byte("moond4rk"), 3) // 24 bytes
+
+func loginPBEBase64(t *testing.T) string {
+	t.Helper()
+	raw, err := hex.DecodeString(loginPBEHex)
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestDecryptLogins(t *testing.T) {
+	encB64 := loginPBEBase64(t)
+
+	json := fmt.Sprintf(`{
+		"logins": [
+			{
+				"hostname": "https://example.com",
+				"formSubmitURL": "https://example.com/login",
+				"encryptedUsername": "%s",
+				"encryptedPassword": "%s",
+				"timeCreated": 1700000000000
+			}
+		]
+	}`, encB64, encB64)
+
+	var out browsertest.Collector
+	decryptLogins(gjson.Get(json, "logins").Array(), testGlobalSalt, &out)
+	got := browsertest.Collected[record.Login](t, &out)
+	require.Len(t, got, 1)
+
+	assert.Equal(t, "Hello, World!", got[0].Username)
+	assert.Equal(t, "Hello, World!", got[0].Password)
+	assert.Equal(t, "https://example.com/login", got[0].URL)
+	assert.False(t, got[0].CreatedAt.IsZero())
+}
+
+func TestDecryptLogins_FormSubmitURLFallback(t *testing.T) {
+	encB64 := loginPBEBase64(t)
+
+	// When formSubmitURL is empty, should fall back to hostname
+	json := fmt.Sprintf(`{
+		"logins": [
+			{
+				"hostname": "https://fallback.com",
+				"formSubmitURL": "",
+				"encryptedUsername": "%s",
+				"encryptedPassword": "%s",
+				"timeCreated": 1700000000000
+			}
+		]
+	}`, encB64, encB64)
+
+	var out browsertest.Collector
+	decryptLogins(gjson.Get(json, "logins").Array(), testGlobalSalt, &out)
+	got := browsertest.Collected[record.Login](t, &out)
+	require.Len(t, got, 1)
+	assert.Equal(t, "https://fallback.com", got[0].URL)
+}
+
+func TestDecryptLogins_DecryptFailureKeepsEntry(t *testing.T) {
+	// Invalid base64 — decryptPBE fails, but entry is still kept with empty user/pwd
+	json := `{
+		"logins": [
+			{
+				"hostname": "https://bad.com",
+				"encryptedUsername": "not-valid-base64!!!",
+				"encryptedPassword": "also-bad",
+				"timeCreated": 1700000000000
+			}
+		]
+	}`
+
+	var out browsertest.Collector
+	decryptLogins(gjson.Get(json, "logins").Array(), testGlobalSalt, &out)
+	got := browsertest.Collected[record.Login](t, &out)
+	require.Len(t, got, 1)
+	assert.Equal(t, "https://bad.com", got[0].URL)
+	assert.Empty(t, got[0].Username)
+	assert.Empty(t, got[0].Password)
+	assert.Len(t, out.Failures, 2)
+}

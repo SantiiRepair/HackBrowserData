@@ -24,7 +24,6 @@
 !.gitignore
 !.golangci.yml
 !.goreleaser.yml
-!.typos.toml
 !CLAUDE.md
 !LICENSE
 
@@ -32,7 +31,10 @@
 !README.md
 !CONTRIBUTING.md
 !CODE_OF_CONDUCT.md
-!LOGO.png
+!SECURITY.md
+!assets/brand/mark*.svg
+!assets/brand/mark*.png
+!assets/brand/social-preview.png
 
 # === GitHub ===
 !.github/workflows/*.yml
@@ -43,6 +45,9 @@
 
 # === RFCs ===
 !rfcs/*.md
+
+# === Test goldens ===
+!**/testdata/*.golden
 
 # === Always ignore (override !*/) ===
 .git/

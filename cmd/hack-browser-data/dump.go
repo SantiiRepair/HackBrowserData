@@ -1,102 +1,74 @@
 package main
 
 import (
-	"fmt"
-	"strings"
+	"os"
 
 	"github.com/spf13/cobra"
 
-	"github.com/moond4rk/hackbrowserdata/browser"
-	"github.com/moond4rk/hackbrowserdata/log"
-	"github.com/moond4rk/hackbrowserdata/types"
+	"github.com/moond4rk/hackbrowserdata/internal/app"
+	"github.com/moond4rk/hackbrowserdata/internal/log"
 )
 
-func dumpCmd() *cobra.Command {
+func newDumpCommand() *cobra.Command {
 	var (
-		browserName  string
-		category     string
-		outputFormat string
-		outputDir    string
-		profilePath  string
-		keychainPw   string
-		compress     bool
+		flags         app.DumpFlags
+		keychainFlags passwordFlags
+		firefoxFlags  passwordFlags
+		asJSON        bool
 	)
 
-	cmd := &cobra.Command{
+	command := &cobra.Command{
 		Use:   "dump",
 		Short: "Extract and decrypt browser data (default command)",
 		Example: `  hack-browser-data dump
   hack-browser-data dump -b chrome -c password,cookie
-  hack-browser-data dump -b chrome -f json -d output
+  hack-browser-data dump -b chrome,edge -f json -d output
+  hack-browser-data dump -b chrome -p "/path/to/User Data/Profile 1"
   hack-browser-data dump -f cookie-editor
-  hack-browser-data dump --zip`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			browsers, err := browser.DiscoverBrowsersWithKeys(browser.DiscoverOptions{
-				Name:             browserName,
-				ProfilePath:      profilePath,
-				KeychainPassword: keychainPw,
-			})
-			if err != nil {
-				return err
-			}
-			if len(browsers) == 0 {
-				log.Warnf("no browsers found")
-				return nil
-			}
-			categories, err := parseCategories(category)
-			if err != nil {
-				return err
-			}
-			return extractAndWrite(browsers, categories, outputDir, outputFormat, compress)
+  hack-browser-data dump --zip
+  hack-browser-data dump --json > summary.json`,
+		RunE: func(command *cobra.Command, args []string) error {
+			return runDump(command, flags, keychainFlags, firefoxFlags, asJSON)
 		},
 	}
 
-	cmd.Flags().StringVarP(&browserName, "browser", "b", "all", "target browser: all|"+browser.Names())
-	cmd.Flags().StringVarP(&category, "category", "c", "all", "data categories (comma-separated): all|"+categoryNames())
-	cmd.Flags().StringVarP(&outputFormat, "format", "f", "json", "output format: csv|json|cookie-editor")
-	cmd.Flags().StringVarP(&outputDir, "dir", "d", "results", "output directory")
-	cmd.Flags().StringVarP(&profilePath, "profile-path", "p", "", "custom profile dir path, get with chrome://version")
-	cmd.Flags().StringVar(&keychainPw, "keychain-pw", "", "macOS keychain password")
-	cmd.Flags().BoolVar(&compress, "zip", false, "compress output to zip")
+	addBrowserFlags(command, &flags.Browser, &flags.ProfilePath)
+	command.Flags().StringVarP(&flags.Categories, "category", "c", "all", "data categories (comma-separated): all|"+categoryNames())
+	addOutputFlags(command, &flags.Output)
+	command.Flags().BoolVar(&asJSON, "json", false, "print the run summary as JSON on stdout, not as a table")
+	addPasswordFlags(command, &keychainFlags, "keychain-pw", "macOS keychain password")
+	addPasswordFlags(command, &firefoxFlags, "firefox-pw", "Firefox primary password")
+	command.MarkFlagsMutuallyExclusive("keychain-pw-stdin", "firefox-pw-stdin")
 
-	return cmd
+	return command
 }
 
-// parseCategories converts a comma-separated string into a Category slice.
-// "all" returns all categories.
-func parseCategories(s string) ([]types.Category, error) {
-	s = strings.TrimSpace(s)
-	if strings.EqualFold(s, "all") {
-		return types.AllCategories, nil
+func runDump(command *cobra.Command, flags app.DumpFlags, keychainFlags, firefoxFlags passwordFlags, asJSON bool) error {
+	ctx, stdout, stderr := command.Context(), command.OutOrStdout(), command.ErrOrStderr()
+	options, err := app.ValidateDump(flags)
+	if err != nil {
+		return err
 	}
-
-	categoryMap := make(map[string]types.Category, len(types.AllCategories))
-	for _, c := range types.AllCategories {
-		categoryMap[c.String()] = c
+	options.KeychainPasswordFunc = keychainPasswordFunc(keychainFlags, os.Stdin)
+	if options.FirefoxPrimaryPassword, err = readFirefoxPassword(ctx, firefoxFlags, os.Stdin); err != nil {
+		return err
 	}
-
-	var categories []types.Category
-	for _, name := range strings.Split(s, ",") {
-		name = strings.TrimSpace(strings.ToLower(name))
-		if name == "" {
-			continue
+	discovery, summary, err := app.Dump(ctx, options)
+	if err != nil {
+		return err
+	}
+	if len(discovery.Dirs) == 0 {
+		if err := reportEmptyRun(stdout, stderr, asJSON, discovery.DirFailures); err != nil {
+			return err
 		}
-		c, ok := categoryMap[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown category: %q, available: all|%s", name, categoryNames())
-		}
-		categories = append(categories, c)
+		log.Warnf("%s", nothingFound(options.Browsers, options.ProfilePath))
+		return nil
 	}
-	if len(categories) == 0 {
-		return nil, fmt.Errorf("no categories specified")
+	// A stopped run says nothing of the keychain: the stop itself may be what left it locked.
+	if summary.KeychainErr != nil && ctx.Err() == nil {
+		log.Warnf("%v; values only it holds are listed as not recovered", summary.KeychainErr)
 	}
-	return categories, nil
-}
-
-func categoryNames() string {
-	names := make([]string, len(types.AllCategories))
-	for i, c := range types.AllCategories {
-		names[i] = c.String()
-	}
-	return strings.Join(names, ",")
+	warnRootOwned(summary.OwnerErr)
+	printExportedFiles(stderr, summary.Exported)
+	return reportRun(ctx, stdout, stderr, asJSON, summary)
 }

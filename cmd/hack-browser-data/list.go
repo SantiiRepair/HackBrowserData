@@ -1,73 +1,61 @@
 package main
 
 import (
-	"fmt"
-	"io"
-	"text/tabwriter"
+	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/moond4rk/hackbrowserdata/browser"
-	"github.com/moond4rk/hackbrowserdata/types"
+	"github.com/moond4rk/hackbrowserdata/internal/app"
+	"github.com/moond4rk/hackbrowserdata/internal/log"
 )
 
-func listCmd() *cobra.Command {
-	var detail bool
+func newListCommand() *cobra.Command {
+	var (
+		flags  app.ListFlags
+		asJSON bool
+	)
 
-	cmd := &cobra.Command{
+	command := &cobra.Command{
 		Use:   "list",
 		Short: "List detected browsers and profiles",
 		Example: `  hack-browser-data list
-  hack-browser-data list --detail`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			browsers, err := browser.DiscoverBrowsers(browser.DiscoverOptions{Name: "all"})
+  hack-browser-data list --detail
+  hack-browser-data list -b chrome,firefox
+  hack-browser-data list --detail --json`,
+		RunE: func(command *cobra.Command, args []string) error {
+			options, err := app.ValidateList(flags)
 			if err != nil {
 				return err
 			}
-			if len(browsers) == 0 {
-				cmd.Println("No browsers found.")
+			discovery, counts, err := app.List(command.Context(), options)
+			if err != nil {
+				return err
+			}
+			for _, failure := range discovery.DirFailures {
+				log.Warnf("%s: %v", failure.DirID, failure.Err)
+			}
+			if asJSON {
+				return writeJSON(command.OutOrStdout(), newListJSON(discovery, counts))
+			}
+			if len(discovery.Dirs) == 0 {
+				sentence := nothingFound(options.Browsers, options.ProfilePath)
+				command.Println(strings.ToUpper(sentence[:1]) + sentence[1:] + ".")
 				return nil
 			}
-			if detail {
-				return printDetail(cmd.OutOrStdout(), browsers)
+			if !options.Detail {
+				return printProfiles(command.OutOrStdout(), discovery)
 			}
-			return printBasic(cmd.OutOrStdout(), browsers)
+			for _, count := range counts {
+				if count.Err != nil {
+					log.Warnf("%s %s %s: %s", count.DirID, count.Profile.Name, count.Category, oneLine(count.Err))
+				}
+			}
+			return printRecordCounts(command.OutOrStdout(), discovery, counts)
 		},
 	}
 
-	cmd.Flags().BoolVar(&detail, "detail", false, "show per-category entry counts")
-	return cmd
-}
-
-func printBasic(out io.Writer, browsers []browser.Browser) error {
-	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "Browser\tProfile\tPath")
-	for _, b := range browsers {
-		for _, p := range b.Profiles() {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", b.BrowserName(), p.Name, p.Dir)
-		}
-	}
-	return w.Flush()
-}
-
-func printDetail(out io.Writer, browsers []browser.Browser) error {
-	// Build header: Browser  Profile  Password  Cookie  ...
-	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprint(w, "Browser\tProfile")
-	for _, c := range types.AllCategories {
-		fmt.Fprintf(w, "\t%s", c.String())
-	}
-	fmt.Fprintln(w)
-
-	for _, b := range browsers {
-		results, _ := b.CountEntries(types.AllCategories)
-		for _, r := range results {
-			fmt.Fprintf(w, "%s\t%s", b.BrowserName(), r.Name)
-			for _, c := range types.AllCategories {
-				fmt.Fprintf(w, "\t%d", r.Counts[c])
-			}
-			fmt.Fprintln(w)
-		}
-	}
-	return w.Flush()
+	addBrowserFlags(command, &flags.Browser, &flags.ProfilePath)
+	command.Flags().BoolVar(&flags.Detail, "detail", false, "show per-category entry counts")
+	command.Flags().BoolVar(&asJSON, "json", false, "print the list as JSON, not as a table")
+	return command
 }

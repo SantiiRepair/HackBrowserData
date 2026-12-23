@@ -1,54 +1,56 @@
 package main
 
 import (
-	"fmt"
+	"errors"
 	"os"
 
 	"github.com/spf13/cobra"
 
-	"github.com/moond4rk/hackbrowserdata/browser"
-	"github.com/moond4rk/hackbrowserdata/log"
+	"github.com/moond4rk/hackbrowserdata/internal/app"
+	"github.com/moond4rk/hackbrowserdata/internal/log"
 )
 
-func dumpKeysCmd() *cobra.Command {
+func newDumpKeysCommand() *cobra.Command {
 	var (
-		browserName string
-		outputPath  string
-		keychainPw  string
+		flags         app.DumpKeysFlags
+		keychainFlags passwordFlags
 	)
 
-	cmd := &cobra.Command{
+	command := &cobra.Command{
 		Use:   "dumpkeys",
 		Short: "Export Chromium master keys as JSON for cross-host decryption",
 		Example: `  hack-browser-data dumpkeys -o keys.json
   hack-browser-data dumpkeys -b chrome`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			browsers, err := browser.DiscoverBrowsersWithKeys(browser.DiscoverOptions{
-				Name:             browserName,
-				KeychainPassword: keychainPw,
-			})
+		RunE: func(command *cobra.Command, args []string) error {
+			options, err := app.ValidateDumpKeys(flags)
 			if err != nil {
 				return err
 			}
-
-			dump := browser.BuildDump(browsers)
-			log.Infof("Exported keys for %d vault(s)", len(dump.Vaults))
-
-			if outputPath == "" {
-				return dump.WriteJSON(os.Stdout)
-			}
-			f, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			options.KeychainPasswordFunc = keychainPasswordFunc(keychainFlags, os.Stdin)
+			discovery, summary, err := app.DumpKeys(command.Context(), options, command.OutOrStdout())
 			if err != nil {
-				return fmt.Errorf("create %s: %w", outputPath, err)
+				return err
 			}
-			defer f.Close()
-			return dump.WriteJSON(f)
+			printFailures(command.ErrOrStderr(), discovery.DirFailures, nil)
+			if len(discovery.Dirs) == 0 {
+				log.Warnf("%s", nothingFound(options.Browsers, options.ProfilePath))
+				return nil
+			}
+			if summary.KeychainErr != nil {
+				log.Warnf("%v; keys only it holds are missing from the key file", summary.KeychainErr)
+			}
+			if summary.Vaults == 0 {
+				return errors.New("no Chromium master keys found to export")
+			}
+			warnRootOwned(summary.OwnerErr)
+			log.Infof("Exported keys for %d vault(s)", summary.Vaults)
+			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&browserName, "browser", "b", "all", "target browser: all|"+browser.Names())
-	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "output file (default: stdout)")
-	cmd.Flags().StringVar(&keychainPw, "keychain-pw", "", "macOS keychain password")
+	addBrowserFlags(command, &flags.Browser, &flags.ProfilePath)
+	command.Flags().StringVarP(&flags.OutputPath, "output", "o", "", "output file (default: stdout)")
+	addPasswordFlags(command, &keychainFlags, "keychain-pw", "macOS keychain password")
 
-	return cmd
+	return command
 }

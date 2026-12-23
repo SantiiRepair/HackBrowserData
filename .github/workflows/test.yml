@@ -23,15 +23,15 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: '1.20.x'
 
       - name: Run tests
         if: matrix.os == 'windows-latest'
         run: go test -v ./...
 
-      - name: Run tests with coverage
+      - name: Run tests with race detector and coverage
         if: matrix.os != 'windows-latest'
-        run: go test -v -coverprofile=coverage.out ./...
+        run: go test -v -race -coverprofile=coverage.out ./...
 
       - name: Upload coverage
         if: matrix.os == 'ubuntu-latest'

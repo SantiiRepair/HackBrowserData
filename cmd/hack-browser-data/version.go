@@ -2,52 +2,64 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"runtime/debug"
 
 	"github.com/spf13/cobra"
 )
 
+// Releases set these with -ldflags -X; a source build keeps them, and version reads the module's build info instead.
 var (
 	version   = "dev"
 	commit    = "none"
 	buildDate = "unknown"
 )
 
-func versionCmd() *cobra.Command {
+func newVersionCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
-		Run: func(cmd *cobra.Command, _ []string) {
-			resolveVersionFromBuildInfo()
-			fmt.Fprintf(cmd.OutOrStdout(), "hack-browser-data %s\n  commit: %s\n  built:  %s\n",
-				version, commit, buildDate)
+		Run: func(command *cobra.Command, _ []string) {
+			build := readBuildInfo()
+			stdout := command.OutOrStdout()
+			fmt.Fprintf(stdout, "hack-browser-data %s\n  commit: %s\n  built:  %s\n  go:     %s %s/%s\n",
+				build.version, build.commit, build.date, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			if status := payloadStatus(); status != "" {
+				fmt.Fprintf(stdout, "  abe:    %s\n", status)
+			}
 		},
 	}
 }
 
-func resolveVersionFromBuildInfo() {
+type buildInfo struct {
+	version, commit, date string
+}
+
+func readBuildInfo() buildInfo {
+	build := buildInfo{version: version, commit: commit, date: buildDate}
 	if version != "dev" {
-		return
+		return build
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return
+		return build
 	}
 	if info.Main.Version != "" && info.Main.Version != "(devel)" {
-		version = info.Main.Version
+		build.version = info.Main.Version
 	}
-	for _, s := range info.Settings {
-		switch s.Key {
+	for _, setting := range info.Settings {
+		switch setting.Key {
 		case "vcs.revision":
-			if len(s.Value) > 8 {
-				commit = s.Value[:8]
-			} else if s.Value != "" {
-				commit = s.Value
+			if len(setting.Value) > 8 {
+				build.commit = setting.Value[:8]
+			} else if setting.Value != "" {
+				build.commit = setting.Value
 			}
 		case "vcs.time":
-			if s.Value != "" {
-				buildDate = s.Value
+			if setting.Value != "" {
+				build.date = setting.Value
 			}
 		}
 	}
+	return build
 }

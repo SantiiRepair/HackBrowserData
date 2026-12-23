@@ -1,49 +1,48 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/spf13/cobra"
 
-	"github.com/moond4rk/hackbrowserdata/browser"
-	"github.com/moond4rk/hackbrowserdata/log"
+	"github.com/moond4rk/hackbrowserdata/internal/app"
+	"github.com/moond4rk/hackbrowserdata/internal/log"
 )
 
-func archiveCmd() *cobra.Command {
-	var (
-		browserName string
-		category    string
-		outputPath  string
-	)
+func newArchiveCommand() *cobra.Command {
+	var flags app.ArchiveFlags
 
-	cmd := &cobra.Command{
+	command := &cobra.Command{
 		Use:   "archive",
 		Short: "Pack decryption-relevant profile files into a zip for cross-host restore",
 		Example: `  hack-browser-data archive
   hack-browser-data archive -b chrome -c cookie -o chrome-cookies.zip`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			browsers, err := browser.DiscoverBrowsers(browser.DiscoverOptions{Name: browserName})
+		RunE: func(command *cobra.Command, args []string) error {
+			options, err := app.ValidateArchive(flags)
 			if err != nil {
 				return err
 			}
-			if len(browsers) == 0 {
-				log.Warnf("no browsers found")
+			discovery, summary, err := app.Archive(command.Context(), options)
+			if err != nil {
+				return err
+			}
+			printFailures(command.ErrOrStderr(), discovery.DirFailures, summary.Skipped)
+			if len(discovery.Dirs) == 0 {
+				log.Warnf("%s", nothingFound(options.Browsers, options.ProfilePath))
 				return nil
 			}
-			categories, err := parseCategories(category)
-			if err != nil {
-				return err
+			if summary.Entries == 0 {
+				return errors.New("no decryption-relevant files found to archive")
 			}
-			n, err := browser.WriteArchive(browsers, categories, outputPath)
-			if err != nil {
-				return err
-			}
-			log.Infof("Archived %d entries to %s", n, outputPath)
+			warnRootOwned(summary.OwnerErr)
+			log.Infof("Archived %d entries to %s", summary.Entries, options.ArchivePath)
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&browserName, "browser", "b", "all", "target browser: all|"+browser.Names())
-	cmd.Flags().StringVarP(&category, "category", "c", "all", "data categories (comma-separated): all|"+categoryNames())
-	cmd.Flags().StringVarP(&outputPath, "output", "o", "browser-data.zip", "output archive of decryption-relevant browser files")
+	addBrowserFlags(command, &flags.Browser, &flags.ProfilePath)
+	command.Flags().StringVarP(&flags.Categories, "category", "c", "all", "data categories (comma-separated): all|"+categoryNames())
+	command.Flags().StringVarP(&flags.OutputPath, "output", "o", "browser-data.zip", "output archive of decryption-relevant browser files")
 
-	return cmd
+	return command
 }
